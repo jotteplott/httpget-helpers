@@ -1,0 +1,7 @@
+{
+  "timeout": 10,
+  "retries": 2,
+  "method": "GET",
+  "output_dir": "out",
+  "headers": ["Accept: application/json", "User-Agent: httpget/1.0"]
+}
