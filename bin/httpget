@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# httpget - curl wrapper that reports status code and timing.
+set -u
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+LIB_DIR="$SCRIPT_DIR/../lib"
+# shellcheck source=../lib/http_common.sh
+. "$LIB_DIR/http_common.sh"
+# shellcheck source=../lib/timing.sh
+. "$LIB_DIR/timing.sh"
+
+HTTP_URL=""
+HTTP_METHOD="GET"
+HTTP_TIMEOUT=10
+HTTP_RETRIES=0
+HTTP_OUTPUT_DIR="."
+HTTP_QUIET=0
+HTTP_SHOW_BODY=0
+HTTP_CONFIG=""
+HTTP_HEADERS=()
+
+usage() {
+  cat <<'USAGE'
+usage: httpget -u URL [options]
+
+  -u, --url URL        request URL (required)
+  -m, --method METHOD  HTTP method (default: GET)
+  -H, --header VALUE   extra header, repeatable
+  -o, --out-dir DIR    directory for the response body
+  -t, --timeout SEC    per-request timeout (default: 10)
+  -r, --retries N      retries on transient failure (default: 0)
+  -c, --config FILE    JSON defaults file
+  -b, --body           echo the response body to stdout
+  -q, --quiet          drop the stderr note about the body file
+  -h, --help           show this text
+USAGE
+}
+
+parse_args() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -u|--url) HTTP_URL=${2:-}; shift 2 ;;
+      -m|--method) HTTP_METHOD=${2:-}; shift 2 ;;
+      -H|--header) HTTP_HEADERS+=("${2:-}"); shift 2 ;;
+      -o|--out-dir) HTTP_OUTPUT_DIR=${2:-}; shift 2 ;;
+      -t|--timeout) HTTP_TIMEOUT=${2:-}; shift 2 ;;
+      -r|--retries) HTTP_RETRIES=${2:-}; shift 2 ;;
+      -c|--config) HTTP_CONFIG=${2:-}; shift 2 ;;
+      -b|--body) HTTP_SHOW_BODY=1; shift ;;
+      -q|--quiet) HTTP_QUIET=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; break ;;
+      -*) http_die "unknown option: $1" 2 ;;
+      *) HTTP_URL=$1; shift ;;
+    esac
+  done
+}
+
+check_number() {
+  case "$1" in
+    ''|*[!0-9]*) http_die "$2 must be a whole number" 2 ;;
+  esac
+}
+
+run_request() {
+  local body_file metrics status total connect size header
+  local args=(-sS --max-time "$HTTP_TIMEOUT" --retry "$HTTP_RETRIES" -X "$HTTP_METHOD")
+  body_file="$HTTP_OUTPUT_DIR/$(http_body_name "$HTTP_URL")"
+  if [ "${#HTTP_HEADERS[@]}" -gt 0 ]; then
+    for header in "${HTTP_HEADERS[@]}"; do
+      args+=(-H "$header")
+    done
+  fi
+  args+=(-o "$body_file" -w '%{http_code} %{time_total} %{time_connect} %{size_download}')
+  args+=("$HTTP_URL")
+
+  if ! metrics=$(curl "${args[@]}"); then
+    http_die "request failed: $HTTP_URL" 3
+  fi
+  read -r status total connect size <<< "$metrics"
+  format_row "$(http_short_url "$HTTP_URL")" "$status" "$(seconds_to_ms "$total")" "$(seconds_to_ms "$connect")" "$size"
+  if [ "$HTTP_SHOW_BODY" = "1" ] && [ -f "$body_file" ]; then
+    cat "$body_file"
+  fi
+  http_log "body saved to $body_file"
+  case "$status" in
+    2*|3*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+main() {
+  parse_args "$@"
+  if [ -n "$HTTP_CONFIG" ]; then
+    http_load_config "$HTTP_CONFIG"
+  fi
+  if [ -z "$HTTP_URL" ]; then
+    usage >&2
+    http_die "missing url" 2
+  fi
+  http_validate_url "$HTTP_URL" || http_die "url must start with http:// or https://" 2
+  check_number "$HTTP_TIMEOUT" timeout
+  check_number "$HTTP_RETRIES" retries
+  http_require_tool curl
+  mkdir -p "$HTTP_OUTPUT_DIR" || http_die "cannot create $HTTP_OUTPUT_DIR" 3
+  run_request
+}
+
+main "$@"
